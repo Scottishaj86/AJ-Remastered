@@ -31,15 +31,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y autoconf automake autopoint bison build-essential curl flex gawk git gperf libtool lib32stdc++6 lib32z1 lib32z1-dev libcurl4-openssl-dev unzip zip zlib1g-dev cmake ninja-build nasm yasm pkg-config gettext swig python3-dev
 
-      - name: Setup Android SDK
-                uses: android-actions/setup-android@v4
-        with:
-          packages: ''
-          log-accepted-android-sdk-licenses: false
-
-      - name: Install Android tools
+      - name: Install Android SDK and NDK
         run: |
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;33.0.1" "ndk;21.4.7075529"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;33.0.1" "ndk;21.4.7075529"
 
       - name: Create test signing key
         run: |

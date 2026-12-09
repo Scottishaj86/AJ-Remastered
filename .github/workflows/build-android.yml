@@ -7,7 +7,7 @@ on:
       - AJ-Remastered
     paths:
       - '.github/workflows/build-android.yml'
-
+      - 'version.txt'
 permissions:
   contents: read
 

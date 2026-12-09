@@ -1,0 +1,86 @@
+name: Build AJ Remastered ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - AJ-Remastered
+    paths:
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake autopoint bison build-essential curl flex gawk git gperf libtool lib32stdc++6 lib32z1 lib32z1-dev libcurl4-openssl-dev unzip zip zlib1g-dev cmake ninja-build nasm yasm pkg-config gettext swig python3-dev
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android tools
+        run: |
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;33.0.1" "ndk;21.4.7075529"
+
+      - name: Create test signing key
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build Kodi dependencies
+        working-directory: tools/depends
+        run: |
+          ./bootstrap
+          ./configure \
+            --host=aarch64-linux-android \
+            --with-sdk-path="$ANDROID_HOME" \
+            --with-ndk-path="$ANDROID_HOME/ndk/21.4.7075529" \
+            --prefix="$HOME/xbmc-depends" \
+            --with-tarballs="$HOME/xbmc-tarballs"
+          make -j2
+
+      - name: Configure Kodi
+        run: |
+          mkdir -p "$HOME/kodi-build"
+          make -C tools/depends/target/cmakebuildsys BUILD_DIR="$HOME/kodi-build"
+
+      - name: Compile Kodi
+        run: |
+          cd "$HOME/kodi-build"
+          make -j2
+
+      - name: Package APK
+        run: |
+          cd "$HOME/kodi-build"
+          make apk
+
+      - name: Collect APK
+        run: |
+          mkdir -p "$HOME/output"
+          find "$GITHUB_WORKSPACE" "$HOME/kodi-build" -type f -name "*.apk" -exec cp {} "$HOME/output/" \;
+          ls -lh "$HOME/output"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AJ-Remastered-21.3-ARM64
+          path: ~/output/*.apk
+          if-no-files-found: error

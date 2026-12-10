@@ -1,0 +1,122 @@
+name: Build AJ Remastered Cinema ARM64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [AJ-Remastered-Cinema]
+    paths: [.github/workflows/build-cinema.yml]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set independent Cinema identity
+        run: |
+          mkdir -p aj-cinema
+          mv pack.py payload.part1 payload.part2 aj-cinema/
+          python3 aj-cinema/pack.py prepare
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake autopoint bison build-essential curl flex gawk git gperf libtool lib32stdc++6 lib32z1 lib32z1-dev libcurl4-openssl-dev unzip zip zlib1g-dev cmake ninja-build nasm yasm pkg-config gettext swig python3-dev
+
+      - name: Install Android SDK and NDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;33.0.1" "ndk;21.4.7075529"
+
+      - name: Create test signing key
+        run: |
+          mkdir -p ~/.android
+          if [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          echo "KODI_ANDROID_STORE_FILE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+          echo "KODI_ANDROID_STORE_PASSWORD=android" >> "$GITHUB_ENV"
+          echo "KODI_ANDROID_KEY_ALIAS=androiddebugkey" >> "$GITHUB_ENV"
+          echo "KODI_ANDROID_KEY_PASSWORD=android" >> "$GITHUB_ENV"
+
+      - name: Build Kodi dependencies
+        working-directory: tools/depends
+        run: |
+          ./bootstrap
+          ./configure \
+            --host=aarch64-linux-android \
+            --with-sdk-path="$ANDROID_HOME" \
+            --with-ndk-path="$ANDROID_HOME/ndk/21.4.7075529" \
+            --prefix="$HOME/xbmc-depends" \
+            --with-tarballs="$HOME/xbmc-tarballs"
+          make -j2
+
+      - name: Configure Kodi
+        run: |
+          mkdir -p "$HOME/kodi-build"
+          make -C tools/depends/target/cmakebuildsys BUILD_DIR="$HOME/kodi-build"
+
+      - name: Compile Kodi
+        run: |
+          cd "$HOME/kodi-build"
+          make -j2
+
+      - name: Package APK
+        run: |
+          cd "$HOME/kodi-build"
+          make apk
+
+      - name: Locate independent ARM64 APK
+        run: |
+          set -euo pipefail
+          AAPT="$ANDROID_HOME/build-tools/33.0.1/aapt"
+          mkdir -p "$HOME/output"
+          found=""
+          while IFS= read -r -d '' candidate; do
+            info=$("$AAPT" dump badging "$candidate" 2>/dev/null) || continue
+            if grep -Fq "package: name='com.ajmedia.remastered.cinema'" <<< "$info" && grep -Fq "'arm64-v8a'" <<< "$info"; then
+              found="$candidate"
+              break
+            fi
+          done < <(find "$HOME/kodi-build" "$GITHUB_WORKSPACE" -type f -name '*.apk' -print0)
+          test -n "$found" || { echo 'No APK with the new package ID and ARM64 ABI found'; exit 1; }
+          echo "BASE_APK=$found" >> "$GITHUB_ENV"
+
+      - name: Embed Cinema skin and artwork
+        run: python3 aj-cinema/pack.py pack "$BASE_APK" "$RUNNER_TEMP/cinema-unsigned.apk"
+
+      - name: Align, sign and verify APK
+        run: |
+          set -euo pipefail
+          BT="$ANDROID_HOME/build-tools/33.0.1"
+          OUT="$HOME/output/AJ-Remastered-Cinema-21.3-ARM64.apk"
+          "$BT/zipalign" -p -f 4 "$RUNNER_TEMP/cinema-unsigned.apk" "$RUNNER_TEMP/cinema-aligned.apk"
+          "$BT/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$OUT" "$RUNNER_TEMP/cinema-aligned.apk"
+          "$BT/apksigner" verify --verbose "$OUT"
+          "$BT/zipalign" -c -p 4 "$OUT"
+          "$BT/aapt" dump badging "$OUT" > "$HOME/output/verification.txt"
+          grep -F "package: name='com.ajmedia.remastered.cinema'" "$HOME/output/verification.txt"
+          grep -F "'arm64-v8a'" "$HOME/output/verification.txt"
+          python3 aj-cinema/pack.py verify "$OUT" | tee -a "$HOME/output/verification.txt"
+          cd "$HOME/output"
+          sha256sum AJ-Remastered-Cinema-21.3-ARM64.apk > SHA256SUMS.txt
+
+      - name: Upload verified Cinema APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AJ-Remastered-Cinema-21.3-ARM64
+          path: ~/output/*
+          if-no-files-found: error
